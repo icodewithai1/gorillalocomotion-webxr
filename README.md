@@ -4,7 +4,11 @@
 
 The Web Port includes 
 
-$\color{red}{\text{Your text}}$
+$\color{green}{\text{The Original Template without any Model attached}}$
+
+$\color{green}{\text{A Template with a Player Model and Full Body Tracking}}$
+
+$\color{green}{\text{Modded HTML with a Mod Menu}}$
 
 
 
