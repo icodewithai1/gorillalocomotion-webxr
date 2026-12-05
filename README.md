@@ -2,13 +2,14 @@
 
 *Done with Claude & Arena.ai Agent*
 
-The Web Port includes 
+**This Web Port includes** 
 
-$\color{green}{\text{The Original Template without any Model attached}}$
+The Original Template without any Model attached
 
-$\color{red}{\text{A Template with a Player Model and Full Body Tracking}}$
+A Template with a Player Model and Full Body Tracking
 
-$\color{yellow}{\text{Modded HTML with a Mod Menu (MonkeyClient)}}$
+Modded HTML with a Mod Menu (MonkeyClient)
+
 
 
 
