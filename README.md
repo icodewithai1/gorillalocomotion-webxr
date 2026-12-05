@@ -1,6 +1,6 @@
 # Gorilla Tag Locomotion WebXR Port
 
-*Done with Claude & Arena.ai Agent*
+*Credits to Claude & Arena.ai Agent*
 
 **This Web Port includes** 
 
