@@ -6,9 +6,9 @@ The Web Port includes
 
 $\color{green}{\text{The Original Template without any Model attached}}$
 
-$\color{green}{\text{A Template with a Player Model and Full Body Tracking}}$
+$\color{red}{\text{A Template with a Player Model and Full Body Tracking}}$
 
-$\color{green}{\text{Modded HTML with a Mod Menu}}$
+$\color{yellow}{\text{Modded HTML with a Mod Menu (MonkeyClient)}}$
 
 
 
