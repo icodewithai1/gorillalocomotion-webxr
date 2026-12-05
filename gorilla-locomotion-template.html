@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Movement template - Gorilla Tag locomotion (WebXR)</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0e12;color:#dfe6ee;font-family:system-ui,sans-serif;overflow:hidden}
+  #info{position:absolute;left:12px;top:12px;max-width:340px;font-size:13px;line-height:1.4;background:#0008;padding:10px 12px;border-radius:8px}
+  #status{color:#8fd18f}
+</style>
+</head>
+<body>
+<div id="info"><b>Gorilla Tag locomotion template</b><br>Tap <b>ENTER VR</b> on a Quest. Plant your hands on the ground, walls or platforms and push: push down to rise, pull back to go forward, fling and let go to jump. Right stick: snap turn.<br><span id="status">Ready</span></div>
+<script type="importmap">
+{"imports":{
+ "three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+ "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---- TUNING ----
+const HAND_R=0.07;      // hand collision radius (m)
+const HEAD_MIN=0.25;    // lowest your head can go above the ground (only stops your head going through the floor)
+const FLOOR_DEPTH=0.45; // the game ground sits this far above your real floor: you STAND on it, and reach down to touch it like a gorilla
+const GRAV=9.8, MAXV=6.5; // gravity and max launch speed
+const JUMP_MULT=1.1;    // launch strength when you let go
+const statusEl=document.getElementById('status');
+
+// ---------- scene ----------
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(devicePixelRatio);
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer,{optionalFeatures:['hand-tracking']})); // hand tracking = real finger tracking
+
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x7aa6c8);
+scene.fog=new THREE.Fog(0x7aa6c8,30,120);
+scene.add(new THREE.HemisphereLight(0xffffff,0x445533,1.1));
+const sun=new THREE.DirectionalLight(0xffffff,1.6); sun.position.set(20,40,10); scene.add(sun);
+
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,0.05,300);
+const rig=new THREE.Group(); rig.add(camera); scene.add(rig);
+rig.position.set(0,-FLOOR_DEPTH,0); // standing on the ground
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight)});
+
+// ---------- world & colliders ----------
+const boxes=[]; // {min,max}
+function addBox(x,y,z,w,h,d,color){
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color,roughness:.9}));
+  m.position.set(x,y,z); scene.add(m);
+  boxes.push({min:new THREE.Vector3(x-w/2,y-h/2,z-d/2),max:new THREE.Vector3(x+w/2,y+h/2,z+d/2)});
+}
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(400,400),new THREE.MeshStandardMaterial({color:0x4a7a3a,roughness:1}));
+ground.rotation.x=-Math.PI/2; scene.add(ground);
+scene.add(new THREE.GridHelper(400,200,0x335522,0x3c6a2f));
+let seed=7; const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+for(let i=0;i<60;i++){
+  const a=rnd()*Math.PI*2, r=4+rnd()*40, h=0.6+rnd()*4;
+  addBox(Math.cos(a)*r,h/2,Math.sin(a)*r,1.5+rnd()*3,h,1.5+rnd()*3,new THREE.Color().setHSL(.08+rnd()*.1,.3,.35+rnd()*.2).getHex());
+}
+for(let i=0;i<6;i++) addBox(Math.cos(i)*8,1+i*.8,Math.sin(i)*8,3,.3,3,0x8a6a4a); // stepping platforms
+
+// ---------- controllers ----------
+const ctrls=[0,1].map(i=>{
+  const grip=renderer.xr.getControllerGrip(i); // pose of the real hand (rig-local)
+  const c={curl:{i:0,m:0,t:0},grip,src:null,pos:new THREE.Vector3(),normal:new THREE.Vector3(0,1,0),lift:0,has:false,touch:false,wasTouch:false,snapped:false,vis:null};
+  // hand ball lives in the scene (not on the grip) so it sits ON surfaces instead of sinking into them
+  c.vis=new THREE.Mesh(new THREE.SphereGeometry(HAND_R,16,12),new THREE.MeshBasicMaterial({color:0xff8844}));
+  c.vis.visible=false; scene.add(c.vis); rig.add(grip);
+  grip.addEventListener('connected',e=>{c.src=e.data;});
+  grip.addEventListener('disconnected',()=>{c.src=null;c.has=false;});
+  return c;
+});
+let swapCool=0;
+
+// ---------- YOUR PLAYER MODEL GOES HERE ----------
+// Everything you need to drive an avatar:
+//   camera          -> your head (camera.getWorldPosition / getWorldQuaternion)
+//   ctrls[i].pos    -> each hand's WORLD position, kept on top of surfaces (use this for paws/IK targets)
+//   ctrls[i].grip   -> each hand's rotation (grip.getWorldQuaternion); raw position may be inside a surface
+//   ctrls[i].has    -> hand is tracked;  ctrls[i].touch -> hand is planted on something
+//   ctrls[i].src.handedness is 'left' or 'right'
+//   ctrls[i].curl   -> {i,m,t} finger values 0..1 (trigger, grip, thumb) - or REAL fingers when hand tracking is on
+// Called once per frame after locomotion has moved the rig.
+function updateModel(){
+}
+
+const _v=new THREE.Vector3(), _v2=new THREE.Vector3();
+function updateHandBalls(){ // the orange balls show where each hand is (green while planted)
+  for(const c of ctrls){
+    c.vis.visible=c.has; c.vis.position.copy(c.pos);
+    c.vis.material.color.setHex(c.touch?0x66dd66:0xff8844);
+  }
+}
+// ---------- gorilla tag locomotion ----------
+// How it works (same idea as Gorilla Tag's open-source GorillaLocomotion):
+//  * every hand remembers where it is in the WORLD (c.pos)
+//  * when a hand sweeps into a surface it gets PINNED there
+//  * while pinned, the body is moved by (pinned spot - where your real hand is now):
+//      push down -> you rise, pull back -> you go forward, push on a wall -> you go sideways
+//  * LIFTING a planted hand never drags you toward the surface: the hand rises freely and
+//    lets go as soon as it is LIFT_RELEASE off the surface (this is what stops hands sticking)
+//  * while any hand is planted it holds you up (no gravity, no momentum)
+//  * let go of everything -> you fly off with the averaged velocity of the last few frames
+const VEL_LIMIT=0.3;   // release slower than this (m/s) = no launch, you just drop
+const VEL_HIST=5;      // frames averaged for the launch velocity
+const AIR_DRAG=0.15;   // air resistance
+const MAX_STEP=0.5;    // a single-frame body move bigger than this is a tracking glitch, not a push
+const LIFT_RELEASE=0.012; // lift a planted hand this far (m) off the surface and it lets go
+const vel=new THREE.Vector3(), velHist=[], lastRig=new THREE.Vector3();
+let anyTouch=false;    // was any hand planted last frame?
+const _move=new THREE.Vector3(), _hT=new THREE.Vector3(), _hTr=new THREE.Vector3(), _hRes=new THREE.Vector3(),
+      _hP=new THREE.Vector3(), _hOut=new THREE.Vector3();
+
+function collideHand(p,out){
+  // true if the hand sphere at p (world) overlaps something; `out` = push that puts it back on the surface
+  out.set(0,0,0); let hit=false;
+  if(p.y<HAND_R){ out.y=HAND_R-p.y; hit=true; }
+  for(const b of boxes){
+    const cx=THREE.MathUtils.clamp(p.x,b.min.x,b.max.x), cy=THREE.MathUtils.clamp(p.y,b.min.y,b.max.y), cz=THREE.MathUtils.clamp(p.z,b.min.z,b.max.z);
+    _v.set(p.x-cx,p.y-cy,p.z-cz); const d=_v.length();
+    if(d>=HAND_R) continue;
+    hit=true;
+    if(d>1e-6){ out.addScaledVector(_v.normalize(),HAND_R-d); continue; }
+    // hand centre is inside the box: leave through the nearest face
+    const f=[p.x-b.min.x,b.max.x-p.x,p.y-b.min.y,b.max.y-p.y,p.z-b.min.z,b.max.z-p.z];
+    const m=Math.min(...f), i=f.indexOf(m), sgn=(i%2===0)?-1:1, ax=['x','y','z'][i>>1];
+    out[ax]+=sgn*(m+HAND_R);
+  }
+  return hit;
+}
+function sweepHand(from,travel,res){
+  // slide the hand sphere from `from` along `travel` in small steps (so it can't tunnel through thin platforms).
+  // On first contact, write the on-surface position to `res` and return true.
+  const steps=Math.max(1,Math.ceil(travel.length()/(HAND_R*0.5)));
+  for(let k=1;k<=steps;k++){
+    _hP.copy(from).addScaledVector(travel,k/steps);
+    if(collideHand(_hP,_hOut)){ res.copy(_hP).add(_hOut); return true; }
+  }
+  return false;
+}
+function handTarget(c,out){ return out.copy(c.grip.position).applyMatrix4(rig.matrixWorld); } // where the real hand is (world)
+
+// ---- finger tracking (Quest hand tracking: put the controllers down) ----
+// Reads the real finger joints straight from the XR frame and turns them into the same 0..1 curl values.
+const FINGER_JOINTS={
+  i:[['index-finger-metacarpal','index-finger-phalanx-proximal','index-finger-phalanx-intermediate','index-finger-phalanx-distal','index-finger-tip']],
+  m:[['middle-finger-metacarpal','middle-finger-phalanx-proximal','middle-finger-phalanx-intermediate','middle-finger-phalanx-distal','middle-finger-tip'],
+     ['ring-finger-metacarpal','ring-finger-phalanx-proximal','ring-finger-phalanx-intermediate','ring-finger-phalanx-distal','ring-finger-tip'],
+     ['pinky-finger-metacarpal','pinky-finger-phalanx-proximal','pinky-finger-phalanx-intermediate','pinky-finger-phalanx-distal','pinky-finger-tip']],
+  t:[['thumb-metacarpal','thumb-phalanx-proximal','thumb-phalanx-distal','thumb-tip']]};
+const FINGER_RANGE={i:[0.35,2.6],m:[0.35,2.6],t:[0.3,1.0]}; // [open, fully curled] total bend in radians
+const _fp=[0,1,2,3,4].map(()=>new THREE.Vector3()), _fd1=new THREE.Vector3(), _fd2=new THREE.Vector3();
+function fingerBend(frame,ref,hand,names){
+  for(let k=0;k<names.length;k++){
+    const j=hand.get(names[k]), p=j&&frame.getJointPose(j,ref); if(!p) return null;
+    const t=p.transform.position; _fp[k].set(t.x,t.y,t.z);
+  }
+  let sum=0;
+  for(let k=1;k<names.length-1;k++){
+    _fd1.subVectors(_fp[k],_fp[k-1]).normalize(); _fd2.subVectors(_fp[k+1],_fp[k]).normalize();
+    sum+=Math.acos(THREE.MathUtils.clamp(_fd1.dot(_fd2),-1,1));
+  }
+  return sum;
+}
+function readHandJoints(c,k){
+  const frame=renderer.xr.getFrame(), ref=renderer.xr.getReferenceSpace(); if(!frame||!ref) return;
+  for(const kind of ['i','m','t']){
+    let tot=0, cnt=0;
+    for(const names of FINGER_JOINTS[kind]){ const b=fingerBend(frame,ref,c.src.hand,names); if(b!==null){ tot+=b; cnt++; } }
+    if(!cnt) continue;
+    const [lo,hi]=FINGER_RANGE[kind], v=THREE.MathUtils.clamp((tot/cnt-lo)/(hi-lo),0,1);
+    c.curl[kind]+=(v-c.curl[kind])*k;
+  }
+}
+
+function readInput(dt){
+  for(const c of ctrls){
+    if(c.src&&c.src.hand){ readHandJoints(c,Math.min(1,dt*18)); continue; } // tracked hands: real fingers
+    const gp=c.src&&c.src.gamepad; if(!gp) continue;
+    // right stick: snap turn
+    if(c.src.handedness==='right'&&gp.axes.length>=4){
+      const x=gp.axes[2];
+      if(Math.abs(x)>0.7&&!c.snapped){ c.snapped=true; snapTurn(x>0?-Math.PI/6:Math.PI/6); }
+      if(Math.abs(x)<0.3) c.snapped=false;
+    }
+    // finger curl values for the player model (trigger = index, grip = middle, buttons/stick touch = thumb)
+    const bv=i=>gp.buttons[i]?gp.buttons[i].value:0, bt=i=>gp.buttons[i]&&(gp.buttons[i].touched||gp.buttons[i].pressed)?1:0;
+    const k=Math.min(1,dt*18);
+    c.curl.i+=(bv(0)-c.curl.i)*k; c.curl.m+=(bv(1)-c.curl.m)*k;
+    c.curl.t+=(Math.max(bt(3),bt(4),bt(5))-c.curl.t)*k;
+  }
+  swapCool-=dt;
+}
+
+function bodyCollide(touching,dt){
+  // LEGS: you stand on the ground / a platform top (your real floor is FLOOR_DEPTH below it).
+  // This is what holds you up when your hands are off the ground, so lifting a paw never drops you back onto it.
+  camera.getWorldPosition(_v);
+  let grounded=false;
+  const feet=rig.position.y+FLOOR_DEPTH, lastFeet=lastRig.y+FLOOR_DEPTH;
+  let floor=0;
+  for(const b of boxes){ // platform under you that you were above last frame (no teleporting up onto tall boxes)
+    if(_v.x>b.min.x-0.1&&_v.x<b.max.x+0.1&&_v.z>b.min.z-0.1&&_v.z<b.max.z+0.1&&b.max.y<=lastFeet+0.05&&b.max.y>floor) floor=b.max.y;
+  }
+  if(feet<floor){ rig.position.y+=floor-feet; if(vel.y<0) vel.y=0; grounded=true; }
+  camera.getWorldPosition(_v);
+  if(_v.y<HEAD_MIN){ rig.position.y+=HEAD_MIN-_v.y; if(vel.y<0) vel.y=0; grounded=true; } // head never goes through the floor
+  if(grounded&&!touching){ // body on the ground: strong friction so you stop instead of sliding
+    const f=Math.exp(-14*dt); vel.x*=f; vel.z*=f;
+    if(Math.hypot(vel.x,vel.z)<0.15){ vel.x=0; vel.z=0; }
+  }
+  for(const b of boxes){ // head sphere vs boxes: slide off sides, only stand on a top if you come down onto it
+    rig.updateMatrixWorld(true);
+    camera.getWorldPosition(_v);
+    const R=0.25;
+    const cx=THREE.MathUtils.clamp(_v.x,b.min.x,b.max.x), cy=THREE.MathUtils.clamp(_v.y,b.min.y,b.max.y), cz=THREE.MathUtils.clamp(_v.z,b.min.z,b.max.z);
+    _v2.set(_v.x-cx,_v.y-cy,_v.z-cz); const d=_v2.length();
+    if(d>=R) continue;
+    if(_v.y>=b.max.y||_v.y<=b.min.y){
+      if(d>1e-6){ rig.position.addScaledVector(_v2.normalize(),R-d); if(_v.y>=b.max.y&&vel.y<0) vel.y=0; if(_v.y<=b.min.y&&vel.y>0) vel.y=0; }
+    }else{
+      const dx=_v.x-cx, dz=_v.z-cz, dh=Math.hypot(dx,dz);
+      if(dh>1e-6){ rig.position.x+=dx/dh*(R-dh); rig.position.z+=dz/dh*(R-dh); }
+      else{
+        const l=_v.x-b.min.x, r=b.max.x-_v.x, f=_v.z-b.min.z, k=b.max.z-_v.z, m=Math.min(l,r,f,k);
+        if(m===l) rig.position.x-=l+R; else if(m===r) rig.position.x+=r+R; else if(m===f) rig.position.z-=f+R; else rig.position.z+=k+R;
+      }
+    }
+  }
+}
+
+function resetPlayer(){
+  rig.position.set(0,-FLOOR_DEPTH,0); vel.set(0,0,0); velHist.length=0; anyTouch=false;
+  ctrls.forEach(c=>{ c.has=false; c.touch=false; c.wasTouch=false; c.lift=0; });
+}
+
+function locomotion(dt){
+  if(!renderer.xr.isPresenting) return;
+  dt=Math.min(dt,0.05); if(dt<=0) return;
+  readInput(dt);
+  lastRig.copy(rig.position);
+
+  // 1) airborne: gravity + momentum. (While a hand is planted it holds you up instead.)
+  if(!anyTouch){
+    vel.y-=GRAV*dt; vel.multiplyScalar(1-AIR_DRAG*dt);
+    if(vel.length()>MAXV*1.5) vel.setLength(MAXV*1.5);
+    rig.position.addScaledVector(vel,dt);
+  }
+
+  // 2) hands: sweep each hand from its last world position to where the real hand is now
+  rig.updateMatrixWorld(true);
+  _move.set(0,0,0); let n=0;
+  for(const c of ctrls){
+    c.touch=false;
+    if(!c.src||!c.grip.visible){ c.has=false; continue; } // no tracking this frame
+    handTarget(c,_hT);
+    if(!c.has){ c.pos.copy(_hT); c.has=true; c.wasTouch=false; continue; } // (re)acquired: start fresh, no jump
+    _hTr.copy(_hT).sub(c.pos);
+    if(c.wasTouch){
+      // already planted. Split this frame's hand motion into "away from the surface" and the rest.
+      const away=_hTr.dot(c.normal);
+      const old=c.lift; c.lift=Math.max(0,old+away);
+      if(c.lift>=LIFT_RELEASE) continue;            // lifted off -> let go (final pass moves it to your real hand)
+      c.pos.addScaledVector(c.normal,c.lift-old);   // lifting/lowering within the release gap moves only the hand
+      c.touch=true; n++;
+      _move.add(c.pos).sub(_hT);                    // sliding / pushing in still moves your body
+    }else if(sweepHand(c.pos,_hTr,_hRes)){
+      c.touch=true; n++; c.lift=0;                  // new contact: pinned where it hit the surface
+      if(_hOut.lengthSq()>1e-12) c.normal.copy(_hOut).normalize(); else c.normal.set(0,1,0);
+      _move.add(_hRes).sub(_hT);
+    }
+  }
+  if(n>0){
+    _move.divideScalar(n);
+    if(_move.length()>MAX_STEP){ _move.set(0,0,0); n=0; ctrls.forEach(c=>{ c.has=false; c.touch=false; }); }
+    rig.position.add(_move);
+  }
+  const touching=n>0;
+  if(touching) vel.set(0,0,0);
+
+  // 3) body collision
+  bodyCollide(touching,dt);
+
+  // 4) launch: remember how fast the body moved while planted, fling it on release
+  if(touching){
+    velHist.push(rig.position.clone().sub(lastRig).divideScalar(dt));
+    if(velHist.length>VEL_HIST) velHist.shift();
+  }else if(anyTouch){
+    if(velHist.length){
+      const avg=new THREE.Vector3(); velHist.forEach(v=>avg.add(v)); avg.divideScalar(velHist.length);
+      if(avg.length()>VEL_LIMIT){ vel.copy(avg).multiplyScalar(JUMP_MULT); if(vel.length()>MAXV) vel.setLength(MAXV); }
+    }
+    velHist.length=0;
+  }
+  anyTouch=touching;
+
+  // 5) final hand positions after the body moved (hands never sink into surfaces)
+  rig.updateMatrixWorld(true);
+  for(const c of ctrls){
+    if(!c.has) continue;
+    handTarget(c,_hT);
+    _hTr.copy(_hT).sub(c.pos);
+    if(sweepHand(c.pos,_hTr,_hRes)){
+      c.pos.copy(_hRes);
+      if(!c.touch){ // a free hand that ended up resting on a surface is planted from next frame on
+        c.touch=true; c.lift=0;
+        if(_hOut.lengthSq()>1e-12) c.normal.copy(_hOut).normalize(); else c.normal.set(0,1,0);
+      }
+    }else{
+      if(c.touch) c.lift+=Math.max(0,_hTr.dot(c.normal)); // (two-hand averaging can lift a planted hand a bit)
+      c.pos.copy(_hT);
+    }
+    c.wasTouch=c.touch;
+  }
+
+  if(Math.abs(rig.position.x)>190||Math.abs(rig.position.z)>190||rig.position.y<-20) resetPlayer();
+}
+function snapTurn(a){
+  rig.updateMatrixWorld(true);
+  camera.getWorldPosition(_v);
+  const px=_v.x, pz=_v.z;
+  rig.rotateY(a);
+  rig.updateMatrixWorld(true);
+  camera.getWorldPosition(_v2);
+  rig.position.x+=px-_v2.x; rig.position.z+=pz-_v2.z;
+  rig.updateMatrixWorld(true);
+  // hands are tracked in world space: swing them around the head with the body so a planted hand stays planted
+  const ca=Math.cos(a), sa=Math.sin(a);
+  for(const c of ctrls){
+    const dx=c.pos.x-px, dz=c.pos.z-pz; c.pos.x=px+dx*ca+dz*sa; c.pos.z=pz-dx*sa+dz*ca;
+    const nx=c.normal.x, nz=c.normal.z; c.normal.x=nx*ca+nz*sa; c.normal.z=-nx*sa+nz*ca;
+  }
+  if(typeof onSnapTurn==='function') onSnapTurn(a);
+}
+
+// ---------- loop ----------
+let last=-1;
+renderer.setAnimationLoop((time)=>{
+  const dt=last<0?0:(time-last)/1000; last=time;
+  locomotion(dt);
+  rig.updateMatrixWorld(true); // locomotion moved the rig: refresh poses before anything reads them
+  updateHandBalls();
+  updateModel();
+  renderer.render(scene,camera);
+});
+</script>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"1954b47c125f43f8b4338b3c4f804e4f","spa":2}' crossorigin="anonymous"></script>
+</body>
+</html>
