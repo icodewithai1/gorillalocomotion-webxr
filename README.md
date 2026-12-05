@@ -1,4 +1,4 @@
-**Gorilla Tag Locomotion WebXR Port**
+# Gorilla Tag Locomotion WebXR Port
 
 *Done with Claude & Arena.ai Agent*
 
