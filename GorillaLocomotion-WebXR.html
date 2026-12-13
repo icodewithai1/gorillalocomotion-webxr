@@ -70,7 +70,7 @@
 <body>
   <div id="hud">
     <strong>Gorilla Tag WebXR</strong>
-    <div class="row"><b>VR:</b> Floor sits 0.50m below eyes (just below chest). Push off the ground or mirror to move. Left stick Up/Down adjusts floor height; Right stick snap-turns; A resets; B re-levels floor.</div>
+    <div class="row"><b>VR:</b> Uses Gorilla Tag's exact speed (<code>jumpMultiplier = 1.1</code>, <code>maxJumpSpeed = 6.5</code>, <code>velocityLimit = 0.4</code>). Left stick Up/Down adjusts floor height; Right stick snap-turns; A resets; B re-levels floor.</div>
     <div class="row" style="margin-top:4px;"><b>Desktop Preview:</b> WASD stride, Space jump, Left-drag hand (+Shift = right), Right-drag orbit, <code>[</code>/<code>]</code> floor height, R reset.</div>
     <div class="status" id="statusText">Mode: Desktop Preview | Eye-to-floor: 0.50m</div>
   </div>
@@ -81,23 +81,21 @@
     import { Reflector } from 'three/addons/objects/Reflector.js';
 
     // =========================================================================
-    // Constants (Controlled Speed + ~1/2 Mirror Max Jump)
+    // Official GorillaLocomotion Constants (Another-Axiom Player.cs)
     // =========================================================================
     const GROUND_Y = 0;
     const HAND_RADIUS = 0.08;
     const HEAD_RADIUS = 0.14;
-    const DEFAULT_EYE_TO_FLOOR = 0.50;
+    const DEFAULT_EYE_TO_FLOOR = 0.50;  // ~50cm below eyes = slightly below chest IRL
     const GRAVITY = 9.81;
 
     const MAX_ARM_LENGTH = 1.50;
-    const UNSTICK_DISTANCE = 0.95;
-    const VEL_WINDOW_SEC = 0.090;       // Smooth 90ms average (prevents wrist-flick spikes)
-    const HORIZ_VEL_LIMIT = 0.40;
-    const JUMP_VEL_LIMIT = 0.55;
-    const HORIZ_MULTIPLIER = 0.62;      // Controlled, slower horizontal running speed
-    const JUMP_MULTIPLIER = 0.72;       // Controlled vertical push
-    const MAX_HORIZ_SPEED = 4.2;        // Max horizontal run speed (m/s)
-    const MAX_JUMP_VY = 3.5;            // ~0.62m jump arc (reaches ~1/2 of the mirror)
+    const UNSTICK_DISTANCE = 1.0;
+    const RIG_VEL_WINDOW_SEC = 0.138;   // Equivalent to velocityHistorySize = 10 at 72Hz
+    const HAND_VEL_WINDOW_SEC = 0.055;
+    const VELOCITY_LIMIT = 0.4;         // Official Player.cs velocityLimit
+    const JUMP_MULTIPLIER = 1.1;        // Official Gorilla Tag jumpMultiplier
+    const MAX_JUMP_SPEED = 6.5;         // Official Gorilla Tag untagged maxJumpSpeed
     const HAND_SLIP_FACTOR = 0.001;
     const HEAD_SLIP_FACTOR = 0.03;
 
@@ -317,6 +315,10 @@
     const headWorldPos = new THREE.Vector3(0, DEFAULT_EYE_TO_FLOOR, 0);
     const playerVelocity = new THREE.Vector3();
 
+    // GorillaLocomotion StoreVelocities ring buffer (body displacement over RIG_VEL_WINDOW_SEC)
+    const rigVelHistory = [];
+    const denormalizedVelocityAverage = new THREE.Vector3();
+
     let audioCtx = null;
     function playTouchThump(speed) {
       try {
@@ -372,6 +374,8 @@
       playerRig.position.set(0, (GROUND_Y + eyeToFloor) - headLocalPos.y, 0);
       playerRig.rotation.set(0, 0, 0);
       playerVelocity.set(0, 0, 0);
+      rigVelHistory.length = 0;
+      denormalizedVelocityAverage.set(0, 0, 0);
       for (const h of [handStates.left, handStates.right]) {
         h.initialized = false;
         h.grounded = false;
@@ -409,7 +413,7 @@
       const code = e.code;
       keys.add(code);
       if (code === 'Space' && desktopJumpTimer <= 0 && !e.repeat) {
-        desktopJumpTimer = 0.16;
+        desktopJumpTimer = 0.18;
       }
       if (code === 'KeyR') {
         eyeToFloor = DEFAULT_EYE_TO_FLOOR;
@@ -455,7 +459,7 @@
         target.z += (-dx * sinY) * moveScale;
         target.y = THREE.MathUtils.clamp(
           target.y - dy * moveScale,
-          -eyeToFloor - 0.16,
+          -eyeToFloor - 0.25,
           0.35
         );
       }
@@ -499,14 +503,14 @@
 
       if (desktopJumpTimer > 0) {
         desktopJumpTimer -= dt;
-        const phase = 1 - Math.max(0, desktopJumpTimer) / 0.16;
-        const y = phase < 0.52
-          ? THREE.MathUtils.lerp(restY, floorRelY - 0.10, phase / 0.52)
+        const phase = 1 - Math.max(0, desktopJumpTimer) / 0.18;
+        const y = phase < 0.70
+          ? THREE.MathUtils.lerp(restY, floorRelY - 0.32, phase / 0.70)
           : restY;
         desktopHandTarget.left.set(-0.30, y, -0.25);
         desktopHandTarget.right.set(0.30, y, -0.25);
       } else if (hasMove) {
-        stridePhase += dt * 6.5;
+        stridePhase += dt * 7.5;
         const len = Math.hypot(moveForward, moveRight);
         const nf = moveForward / len;
         const nr = moveRight / len;
@@ -522,7 +526,7 @@
           const handY = lift < 0
             ? floorRelY + 0.02
             : Math.min(0.10, floorRelY + HAND_RADIUS + lift * 0.20);
-          const reach = 0.28;
+          const reach = 0.32;
           const baseSideX = side === 'left' ? -0.30 : 0.30;
           desktopHandTarget[side].set(
             baseSideX + dirX * sweep * reach,
@@ -548,7 +552,7 @@
     }
 
     // =========================================================================
-    // Direct Zero-Lag WebXR Pose Extraction & Snap Turn
+    // Direct Zero-Lag WebXR Pose Extraction & Snap Turn (Player.cs Turn())
     // =========================================================================
     let snapTurnReady = true;
     const _turnQuat = new THREE.Quaternion();
@@ -563,6 +567,13 @@
       playerRig.quaternion.premultiply(_turnQuat);
 
       playerVelocity.applyQuaternion(_turnQuat);
+      denormalizedVelocityAverage.applyQuaternion(_turnQuat);
+      for (const s of rigVelHistory) {
+        const v = new THREE.Vector3(s.vx, s.vy, s.vz).applyQuaternion(_turnQuat);
+        s.vx = v.x;
+        s.vy = v.y;
+        s.vz = v.z;
+      }
       for (const h of [handStates.left, handStates.right]) {
         h.grounded = false;
         h.velHistory.length = 0;
@@ -847,7 +858,7 @@
     }
 
     // =========================================================================
-    // Core GorillaLocomotion Step (VR & Desktop)
+    // Core Gorilla Tag Locomotion Step (Exact StoreVelocities() + Limits)
     // =========================================================================
     const _relLocalPos = new THREE.Vector3();
     const _localDelta = new THREE.Vector3();
@@ -863,21 +874,21 @@
     const _prevHeadWorld = new THREE.Vector3();
     const _headMoveVec = new THREE.Vector3();
     const _resolvedHeadPos = new THREE.Vector3();
+    const _rigStartPos = new THREE.Vector3();
 
-    function computePushVel(hand, outVec) {
+    function computeHandLocalPushVel(hand, outVec) {
       const hist = hand.velHistory;
       if (hist.length === 0) {
         outVec.set(0, 0, 0);
         return;
       }
       let sx = 0, sy = 0, sz = 0;
-      const count = hist.length;
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < hist.length; i++) {
         sx += hist[i].vx;
-        sy += Math.max(0, hist[i].vy);
+        sy += hist[i].vy;
         sz += hist[i].vz;
       }
-      outVec.set(sx / count, sy / count, sz / count);
+      outVec.set(sx / hist.length, sy / hist.length, sz / hist.length);
     }
 
     function computeDesiredHandWorld(hand, outVec) {
@@ -889,10 +900,36 @@
       }
     }
 
+    function recordRigVelocity(dt, elapsedSec, startRigX, startJumpHeight, startRigZ) {
+      if (dt > 0.0001) {
+        const vx = (playerRig.position.x - startRigX) / dt;
+        const vy = (jumpHeight - startJumpHeight) / dt;
+        const vz = (playerRig.position.z - startRigZ) / dt;
+        rigVelHistory.push({ t: elapsedSec, dt, vx, vy, vz });
+      }
+      while (rigVelHistory.length > 0 && elapsedSec - rigVelHistory[0].t > RIG_VEL_WINDOW_SEC) {
+        rigVelHistory.shift();
+      }
+
+      // Average displacement over the full 0.138s (10-frame @ 72Hz) window, matching Player.cs StoreVelocities()
+      let dxSum = 0, dySum = 0, dzSum = 0;
+      for (let i = 0; i < rigVelHistory.length; i++) {
+        const s = rigVelHistory[i];
+        dxSum += s.vx * s.dt;
+        dySum += s.vy * s.dt;
+        dzSum += s.vz * s.dt;
+      }
+      denormalizedVelocityAverage.set(
+        dxSum / RIG_VEL_WINDOW_SEC,
+        dySum / RIG_VEL_WINDOW_SEC,
+        dzSum / RIG_VEL_WINDOW_SEC
+      );
+    }
+
     function stepGorillaLocomotion(dt, elapsedSec) {
       const handsArr = [handStates.left, handStates.right];
 
-      // 1. Record hand push velocity (head-relative Y so standing up IRL never creates fake launches)
+      // 1. Track raw hand push speed (used only for touch feedback & passive-arm floor check)
       for (const h of handsArr) {
         if (!h.active) {
           h.initialized = false;
@@ -923,10 +960,15 @@
           h.prevRelLocalPos.copy(_relLocalPos);
         }
 
-        while (h.velHistory.length > 0 && elapsedSec - h.velHistory[0].t > VEL_WINDOW_SEC) {
+        while (h.velHistory.length > 0 && elapsedSec - h.velHistory[0].t > HAND_VEL_WINDOW_SEC) {
           h.velHistory.shift();
         }
       }
+
+      // Save frame start position (compensated for real-life headLocalPos.y)
+      const startRigX = playerRig.position.x;
+      const startJumpHeight = jumpHeight;
+      const startRigZ = playerRig.position.z;
 
       // 2. Gravity integration
       const wasAnyGrounded = handsArr[0].grounded || handsArr[1].grounded;
@@ -946,13 +988,13 @@
       playerRig.position.y = (GROUND_Y + eyeToFloor + jumpHeight) - headLocalPos.y;
       headWorldPos.copy(headLocalPos).applyQuaternion(playerRig.quaternion).add(playerRig.position);
 
-      // 3. Swept Hand Collisions & Anchoring
+      // 3. Swept Hand Collisions & Gorilla Tag Surface Anchoring
       const groundedList = [];
       for (const h of handsArr) {
         if (!h.active) continue;
 
         computeDesiredHandWorld(h, _desiredHandWorld);
-        computePushVel(h, _pushVel);
+        computeHandLocalPushVel(h, _pushVel);
 
         if (h.grounded && playerVelocity.y > 0.5 && _desiredHandWorld.y > h.plantedWorldPos.y + 0.004) {
           h.grounded = false;
@@ -999,6 +1041,9 @@
             }
           }
 
+          // Cancel momentum when hand anchors (like Player.cs playerRigidBody.velocity = Vector3.zero)
+          playerVelocity.set(0, 0, 0);
+
           h.plantedWorldPos.copy(_resolvedHandPos);
           h.surfaceNormal.copy(_hitNormal);
 
@@ -1007,11 +1052,9 @@
 
           if (_hitNormal.y > 0.5) {
             if (corr.y < 0) corr.y = 0;
-            if (jumpHeight <= 0.005 && _pushVel.y <= 0.40 && corr.y > 0) {
+            if (jumpHeight <= 0.005 && _pushVel.y <= 0.35 && corr.y > 0) {
               corr.y = 0;
             }
-            // Cap raw arm-push lift so you don't vault over the mirror from deep below chest
-            if (corr.y > 0.08) corr.y = 0.08;
           }
 
           groundedList.push({ hand: h, corr });
@@ -1057,37 +1100,21 @@
         }
       }
 
-      // 6. Transfer Gorilla Tag push velocity when grounded (capped to controlled speed & ~1/2 mirror jump)
+      // 6. StoreVelocities() + Exact Gorilla Tag launch velocity transfer
+      recordRigVelocity(dt, elapsedSec, startRigX, startJumpHeight, startRigZ);
+
       if (groundedList.length > 0) {
-        let vx = 0, vy = 0, vz = 0, totalWeight = 0;
-        for (const item of groundedList) {
-          computePushVel(item.hand, _pushVel);
-          const w = _pushVel.length() + 0.001;
-          vx += _pushVel.x * w;
-          vy += _pushVel.y * w;
-          vz += _pushVel.z * w;
-          totalWeight += w;
+        const avgMag = denormalizedVelocityAverage.length();
+        if (avgMag > VELOCITY_LIMIT) {
+          if (avgMag * JUMP_MULTIPLIER > MAX_JUMP_SPEED) {
+            playerVelocity.copy(denormalizedVelocityAverage).normalize().multiplyScalar(MAX_JUMP_SPEED);
+          } else {
+            playerVelocity.copy(denormalizedVelocityAverage).multiplyScalar(JUMP_MULTIPLIER);
+          }
         }
-        vx /= totalWeight;
-        vy /= totalWeight;
-        vz /= totalWeight;
-
-        const horizSpeed = Math.hypot(vx, vz);
-        let launchVx = horizSpeed > HORIZ_VEL_LIMIT ? vx * HORIZ_MULTIPLIER : 0;
-        let launchVz = horizSpeed > HORIZ_VEL_LIMIT ? vz * HORIZ_MULTIPLIER : 0;
-        const launchHoriz = Math.hypot(launchVx, launchVz);
-        if (launchHoriz > MAX_HORIZ_SPEED) {
-          const s = MAX_HORIZ_SPEED / launchHoriz;
-          launchVx *= s;
-          launchVz *= s;
-        }
-
-        const rawVy = vy > JUMP_VEL_LIMIT ? vy * JUMP_MULTIPLIER : 0;
-        const launchVy = Math.min(rawVy, MAX_JUMP_VY);
-
-        playerVelocity.set(launchVx, Math.max(playerVelocity.y, launchVy), launchVz);
       } else if (jumpHeight <= 0) {
-        const damp = Math.exp(-3.6 * dt);
+        // Floor friction when resting/sliding without hands touching
+        const damp = Math.exp(-5.0 * dt);
         playerVelocity.x *= damp;
         playerVelocity.z *= damp;
         if (Math.hypot(playerVelocity.x, playerVelocity.z) < 0.02) {
