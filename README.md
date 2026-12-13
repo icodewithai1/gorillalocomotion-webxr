@@ -1,6 +1,6 @@
 # Gorilla Tag Locomotion WebXR Port
 
-*Credits to Claude & Arena.ai Agent*
+*Credits to Gemini 4 Hydrogen*
 
 **This Web Port includes** 
 
